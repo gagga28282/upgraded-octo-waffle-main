@@ -1,3 +1,4 @@
+
 name: Auto Sync
 
 on:
@@ -26,12 +27,14 @@ jobs:
       TARGET_REPO3: ${{ secrets.TARGET_REPO3 }}
       TARGET_REPO4: ${{ secrets.TARGET_REPO4 }}
       TARGET_REPO5: ${{ secrets.TARGET_REPO5 }}
+      TARGET_REPO6: ${{ secrets.TARGET_REPO6 }}
 
       TARGET_TOKEN1: ${{ secrets.GH_TOKEN_P }}
       TARGET_TOKEN2: ${{ secrets.GH_TOKEN_P2 }}
       TARGET_TOKEN3: ${{ secrets.GH_TOKEN_P3 }}
       TARGET_TOKEN4: ${{ secrets.GH_TOKEN_P4 }}
       TARGET_TOKEN5: ${{ secrets.GH_TOKEN_P5 }}
+      TARGET_TOKEN6: ${{ secrets.GH_TOKEN_P6 }}
 
     steps:
 
@@ -65,7 +68,7 @@ jobs:
 
           TARGET_COUNT=0
 
-          for i in {1..5}; do
+          for i in {1..6}; do
 
             repo_var="TARGET_REPO$i"
             token_var="TARGET_TOKEN$i"
@@ -235,6 +238,6 @@ jobs:
         run: |
           rm -rf source current /tmp/source-copy
 
-          for i in {1..5}; do
+          for i in {1..6}; do
             rm -rf "target$i"
           done
