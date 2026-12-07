@@ -1,0 +1,240 @@
+name: Auto Sync
+
+on:
+  repository_dispatch:
+    types: [source_updated]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# Latest Pending Run Only
+concurrency:
+  group: target-repository-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+
+    env:
+      SOURCE_REPO: ${{ secrets.SOURCE_REPO }}
+      SOURCE_TOKEN: ${{ secrets.GH_TOKEN }}
+
+      TARGET_REPO1: ${{ secrets.TARGET_REPO }}
+      TARGET_REPO2: ${{ secrets.TARGET_REPO2 }}
+      TARGET_REPO3: ${{ secrets.TARGET_REPO3 }}
+      TARGET_REPO4: ${{ secrets.TARGET_REPO4 }}
+      TARGET_REPO5: ${{ secrets.TARGET_REPO5 }}
+
+      TARGET_TOKEN1: ${{ secrets.GH_TOKEN_P }}
+      TARGET_TOKEN2: ${{ secrets.GH_TOKEN_P2 }}
+      TARGET_TOKEN3: ${{ secrets.GH_TOKEN_P3 }}
+      TARGET_TOKEN4: ${{ secrets.GH_TOKEN_P4 }}
+      TARGET_TOKEN5: ${{ secrets.GH_TOKEN_P5 }}
+
+    steps:
+
+      # Checkout Source Repository
+      - name: Checkout Source
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ secrets.SOURCE_REPO }}
+          token: ${{ secrets.GH_TOKEN }}
+          ref: main
+          path: source
+          fetch-depth: 1
+          persist-credentials: false
+
+      # Checkout Current Workflow Repository
+      - name: Checkout Current Repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+          path: current
+          fetch-depth: 1
+          persist-credentials: true
+
+      # Sync Source to Dynamic Targets
+      - name: Sync All Targets
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          echo "Detecting available targets..."
+
+          TARGET_COUNT=0
+
+          for i in {1..5}; do
+
+            repo_var="TARGET_REPO$i"
+            token_var="TARGET_TOKEN$i"
+
+            repo="${!repo_var:-}"
+            token="${!token_var:-}"
+
+            if [[ -n "$repo" && -n "$token" ]]; then
+              TARGET_COUNT=$((TARGET_COUNT + 1))
+            else
+              break
+            fi
+
+          done
+
+          echo "Detected Targets: $TARGET_COUNT"
+
+          if (( TARGET_COUNT == 0 )); then
+            echo "No target repositories configured."
+            exit 1
+          fi
+
+          mkdir -p /tmp/source-copy
+
+          echo "Creating source snapshot..."
+
+          git -C source archive HEAD |
+            tar -x -C /tmp/source-copy
+
+          failed=0
+
+          for ((i=1; i<=TARGET_COUNT; i++)); do
+
+            echo "=================================="
+            echo "Processing Target $i"
+            echo "=================================="
+
+            repo_var="TARGET_REPO$i"
+            token_var="TARGET_TOKEN$i"
+
+            repo="${!repo_var}"
+            token="${!token_var}"
+
+            dir="target$i"
+
+            echo "Checking out Target $i..."
+
+            if ! git clone \
+              --depth 1 \
+              --branch main \
+              "https://x-access-token:${token}@github.com/${repo}.git" \
+              "$dir"; then
+
+              echo "Checkout failed: Target $i"
+              failed=1
+              continue
+            fi
+
+            echo "Removing old target files..."
+
+            find "$dir" -mindepth 1 -maxdepth 1 \
+              ! -name '.git' \
+              ! -name 'CNAME' \
+              ! -name '.github' \
+              -exec rm -rf {} +
+
+            echo "Copying source files..."
+
+            find /tmp/source-copy -mindepth 1 -maxdepth 1 \
+              ! -name 'CNAME' \
+              ! -name '.github' \
+              -exec cp -a -t "$dir" -- {} +
+
+            cd "$dir"
+
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+            git add -A
+
+            if git diff --cached --quiet; then
+              echo "No changes detected: Target $i"
+              cd ..
+              rm -rf "$dir"
+              continue
+            fi
+
+            git commit -m "Sync source repository"
+
+            pushed=false
+
+            for attempt in 1 2 3 4 5; do
+
+              echo "Push attempt $attempt: Target $i"
+
+              if git push origin HEAD:refs/heads/main; then
+                echo "Push successful: Target $i"
+                pushed=true
+                break
+              fi
+
+              echo "Push rejected. Fetching latest target..."
+
+              if ! git fetch origin main; then
+                echo "Fetch failed: Target $i"
+                break
+              fi
+
+              if ! git rebase origin/main; then
+                echo "Rebase conflict: Target $i"
+                git rebase --abort || true
+                break
+              fi
+
+              sleep 3
+
+            done
+
+            cd ..
+
+            rm -rf "$dir"
+
+            if [[ "$pushed" != "true" ]]; then
+              echo "FAILED: Target $i"
+              failed=1
+            fi
+
+          done
+
+          rm -rf /tmp/source-copy source
+
+          if (( failed != 0 )); then
+            echo "One or more targets failed."
+            exit 1
+          fi
+
+          echo "All $TARGET_COUNT targets processed successfully."
+
+      # Update README in Current Workflow Repository
+      - name: Update README Last Update Time
+        working-directory: current
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          echo "Last Update: $(date -u '+%Y-%m-%d %H:%M:%S UTC')" > README.md
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add README.md
+
+          if git diff --cached --quiet; then
+            echo "README unchanged."
+            exit 0
+          fi
+
+          git commit -m "Update README last sync time"
+
+          git push origin HEAD:${GITHUB_REF_NAME}
+
+          echo "Current repository README updated."
+
+      # Cleanup
+      - name: Cleanup
+        if: always()
+        run: |
+          rm -rf source current /tmp/source-copy
+
+          for i in {1..5}; do
+            rm -rf "target$i"
+          done
